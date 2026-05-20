@@ -86,7 +86,8 @@ export function ExerciseCard({
 
   const initialRows: SetRow[] = useMemo(() => {
     const rows: SetRow[] = [];
-    for (let i = 1; i <= exercise.sets; i++) {
+    const maxSet = Math.max(exercise.sets, ...visibleExisting.map((s) => s.setNumber));
+    for (let i = 1; i <= maxSet; i++) {
       const found = visibleExisting.find((s) => s.setNumber === i);
       rows.push({
         setNumber: i,
@@ -318,8 +319,8 @@ export function ExerciseCard({
                 row.isWarmup
                   ? 'bg-neutral-900/60 border border-dashed border-neutral-700'
                   : row.saved
-                    ? 'bg-emerald-950/30'
-                    : 'bg-black'
+                    ? 'bg-emerald-950/50 border-l-2 border-l-emerald-600'
+                    : 'bg-neutral-950 border-l-2 border-l-neutral-800'
               }`}
             >
               <span className="w-5 text-xs text-[var(--color-muted)] tabular-nums">

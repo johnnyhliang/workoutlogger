@@ -11,21 +11,29 @@ export function DayOverride({ current }: { current: DayKey | null }) {
   const pathname = usePathname();
   const search = useSearchParams();
 
+  // Derive value from live URL so the select reflects the change immediately
+  const liveOverride = (search.get('override') as DayKey | null) ?? current ?? '';
+
   function pick(k: string) {
+    const d = search.get('d') ?? '';
     if (k === 'custom') {
-      const d = search.get('d') ?? '';
       router.push(`/custom?d=${d}`);
       return;
     }
     const params = new URLSearchParams(search);
-    if (k) params.set('override', k);
-    else params.delete('override');
+    if (k) {
+      params.set('override', k);
+      try { localStorage.setItem(`override_${d}`, k); } catch {}
+    } else {
+      params.delete('override');
+      try { localStorage.removeItem(`override_${d}`); } catch {}
+    }
     router.replace(`${pathname}?${params.toString()}`);
   }
 
   return (
     <select
-      value={current ?? ''}
+      value={liveOverride}
       onChange={(e) => pick(e.target.value)}
       className="bg-neutral-900 border border-[var(--color-border)] rounded-md px-2 py-1 text-sm"
     >

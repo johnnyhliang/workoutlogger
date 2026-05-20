@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 
+const STORAGE_KEY = 'rest_timer_end';
+
 declare global {
   interface WindowEventMap {
     'rest:start': CustomEvent<{ seconds?: number; label?: string }>;
@@ -14,15 +16,37 @@ export function startRest(seconds = 180, label?: string) {
 }
 
 export function RestTimer() {
+  const [endTime, setEndTime] = useState<number | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
-  const [label, setLabel] = useState<string>('');
+  const [label, setLabel] = useState<string>('Rest');
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Restore timer from localStorage on mount
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored) {
+        const { end, lbl } = JSON.parse(stored);
+        const left = Math.round((end - Date.now()) / 1000);
+        if (left > 0) {
+          setEndTime(end);
+          setRemaining(left);
+          setLabel(lbl ?? 'Rest');
+        } else {
+          localStorage.removeItem(STORAGE_KEY);
+        }
+      }
+    } catch {}
+  }, []);
 
   useEffect(() => {
     function onStart(e: WindowEventMap['rest:start']) {
       const sec = e.detail?.seconds ?? 180;
+      const end = Date.now() + sec * 1000;
+      setEndTime(end);
       setRemaining(sec);
       setLabel(e.detail?.label ?? 'Rest');
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ end, lbl: e.detail?.label ?? 'Rest' })); } catch {}
     }
     window.addEventListener('rest:start', onStart);
     return () => window.removeEventListener('rest:start', onStart);
@@ -31,6 +55,7 @@ export function RestTimer() {
   useEffect(() => {
     if (remaining == null) return;
     if (remaining <= 0) {
+      localStorage.removeItem(STORAGE_KEY);
       if (typeof navigator !== 'undefined') navigator.vibrate?.([100, 50, 100]);
       try {
         const audioCtx = new (window.AudioContext ||
@@ -47,12 +72,29 @@ export function RestTimer() {
       return () => clearTimeout(t);
     }
     intervalRef.current = setInterval(() => {
-      setRemaining((r) => (r == null ? r : r - 1));
-    }, 1000);
+      // Recompute from endTime so drift doesn't accumulate
+      if (endTime != null) {
+        const left = Math.round((endTime - Date.now()) / 1000);
+        setRemaining(left <= 0 ? 0 : left);
+      }
+    }, 500);
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
-  }, [remaining]);
+  }, [remaining, endTime]);
+
+  function adjust(delta: number) {
+    const newEnd = (endTime ?? Date.now()) + delta * 1000;
+    setEndTime(newEnd);
+    setRemaining((r) => r == null ? r : Math.max(0, r + delta));
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ end: newEnd, lbl: label })); } catch {}
+  }
+
+  function dismiss() {
+    setRemaining(null);
+    setEndTime(null);
+    localStorage.removeItem(STORAGE_KEY);
+  }
 
   if (remaining == null) return null;
 
@@ -77,27 +119,9 @@ export function RestTimer() {
         </div>
         {!done && (
           <div className="flex gap-1">
-            <button
-              type="button"
-              onClick={() => setRemaining((r) => (r == null ? r : Math.max(0, r - 30)))}
-              className="w-9 h-9 rounded-lg bg-neutral-900 text-sm"
-            >
-              −30
-            </button>
-            <button
-              type="button"
-              onClick={() => setRemaining((r) => (r == null ? r : r + 30))}
-              className="w-9 h-9 rounded-lg bg-neutral-900 text-sm"
-            >
-              +30
-            </button>
-            <button
-              type="button"
-              onClick={() => setRemaining(null)}
-              className="w-9 h-9 rounded-lg bg-neutral-900 text-sm"
-            >
-              ✕
-            </button>
+            <button type="button" onClick={() => adjust(-30)} className="w-9 h-9 rounded-lg bg-neutral-900 text-sm">−30</button>
+            <button type="button" onClick={() => adjust(30)} className="w-9 h-9 rounded-lg bg-neutral-900 text-sm">+30</button>
+            <button type="button" onClick={dismiss} className="w-9 h-9 rounded-lg bg-neutral-900 text-sm">✕</button>
           </div>
         )}
       </div>

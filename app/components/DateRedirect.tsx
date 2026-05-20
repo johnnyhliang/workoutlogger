@@ -11,8 +11,15 @@ export function DateRedirect() {
 
   useEffect(() => {
     const params = new URLSearchParams(search);
-    if (!params.get('d')) params.set('d', todayISO());
+    const date = params.get('d') ?? todayISO();
+    if (!params.get('d')) params.set('d', date);
     if (!params.get('w')) params.set('w', weekdayKey());
+    if (!params.get('override')) {
+      try {
+        const saved = localStorage.getItem(`override_${date}`);
+        if (saved) params.set('override', saved);
+      } catch {}
+    }
     router.replace(`${pathname}?${params.toString()}`);
   }, [pathname, router, search]);
 

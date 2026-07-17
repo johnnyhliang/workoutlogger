@@ -10,7 +10,7 @@ export function SleepToggle({
   initial,
 }: {
   date: string;
-  dayKey: DayKey;
+  dayKey: DayKey | 'custom';
   initial: number | null | undefined;
 }) {
   const [val, setVal] = useState<boolean | null>(

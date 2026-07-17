@@ -4,11 +4,13 @@ import { useState, useTransition } from 'react';
 import { ExerciseCard } from './ExerciseCard';
 import type { WorkoutSet, CustomExercise } from '@/db/schema';
 import type { MobilityExercise } from '@/db/queries';
-import { useEscapeKey } from '@/lib/hooks';
+import { useEscapeKey, usePersistedKeys } from '@/lib/hooks';
 import { saveCustomExercise, deleteCustomExercise, saveMobilityConfig } from '@/app/actions';
 
+// New off-program exercises share the `custom_` key space used everywhere else,
+// so the same exercise added from any screen keeps one history.
 function slugify(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  return 'custom_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 }
 
 function prettify(slug: string): string {
@@ -169,7 +171,7 @@ export function CustomWorkout({
   mobilityExercises: MobilityExercise[];
 }) {
   const existingKeys = [...new Set(existingSets.map((s) => s.exerciseKey))];
-  const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set(existingKeys));
+  const [activeKeys, setActiveKeys] = usePersistedKeys(`lt_custom_${date}`, existingKeys);
   const [showAdd, setShowAdd] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
 
@@ -200,18 +202,21 @@ export function CustomWorkout({
   useEscapeKey(editingKey !== null, () => setEditingKey(null));
 
   function toggleActive(key: string) {
-    setActiveKeys((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+    setActiveKeys((s) => (s.includes(key) ? s.filter((k) => k !== key) : [...s, key]));
   }
 
   function addExercise() {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const key = slugify(trimmed);
+    // Reuse an existing exercise's key on a case-insensitive name match so its
+    // history carries over; otherwise mint a new custom key.
+    const match = library.find((i) => i.name.toLowerCase() === trimmed.toLowerCase());
+    const key = match?.key ?? slugify(trimmed);
     const ex: CustomExercise = { key, name: trimmed, description: desc.trim() || null, category: category.trim() || null, videoUrl: videoUrl.trim() || null, createdAt: Date.now() };
     startTransition(async () => {
       await saveCustomExercise({ key, name: trimmed, description: ex.description, category: ex.category, videoUrl: ex.videoUrl });
       setLibrary((xs) => xs.some((i) => i.key === key) ? xs.map((i) => i.key === key ? ex : i) : [...xs, ex]);
-      setActiveKeys((s) => new Set([...s, key]));
+      setActiveKeys((s) => (s.includes(key) ? s : [...s, key]));
     });
     setName(''); setDesc(''); setCategory(''); setVideoUrl(''); setShowAdd(false);
   }
@@ -233,12 +238,12 @@ export function CustomWorkout({
     startTransition(async () => {
       await deleteCustomExercise(key);
       setLibrary((xs) => xs.filter((i) => i.key !== key));
-      setActiveKeys((s) => { const n = new Set(s); n.delete(key); return n; });
+      setActiveKeys((s) => s.filter((k) => k !== key));
     });
   }
 
   const categories = [...new Set(library.map((i) => i.category ?? 'Uncategorized'))].sort((a, b) => a === 'Uncategorized' ? 1 : b === 'Uncategorized' ? -1 : a.localeCompare(b));
-  const activeItems = library.filter((i) => activeKeys.has(i.key));
+  const activeItems = library.filter((i) => activeKeys.includes(i.key));
   const setsByKey = new Map<string, WorkoutSet[]>();
   for (const s of existingSets) {
     const arr = setsByKey.get(s.exerciseKey) ?? [];
@@ -256,7 +261,7 @@ export function CustomWorkout({
             {library.map((ex) => (
               <button
                 key={ex.key} type="button" onClick={() => toggleActive(ex.key)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium border ${activeKeys.has(ex.key) ? 'bg-emerald-500 text-black border-emerald-500' : 'bg-neutral-900 text-[var(--color-muted)] border-[var(--color-border)]'}`}
+                className={`px-3 py-1.5 rounded-full text-xs font-medium border ${activeKeys.includes(ex.key) ? 'bg-emerald-500 text-black border-emerald-500' : 'bg-neutral-900 text-[var(--color-muted)] border-[var(--color-border)]'}`}
               >
                 {ex.name}
               </button>
@@ -276,6 +281,7 @@ export function CustomWorkout({
           date={date} dayKey="custom"
           existingSets={setsByKey.get(ex.key) ?? []}
           lastSession={null}
+          autoLoadStats
         />
       ))}
 

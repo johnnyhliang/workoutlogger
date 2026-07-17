@@ -16,9 +16,12 @@ import {
   mobilityConfig,
   mealsConfig,
   reminders,
+  workoutTemplates,
+  dayPlan,
 } from '@/db/schema';
 import type { MobilityExercise, ProteinPreset } from '@/db/queries';
-import type { DayKey } from '@/lib/program';
+import type { WorkoutSet } from '@/db/schema';
+import type { DayKey, Exercise } from '@/lib/program';
 
 async function ensureWorkout(date: string, dayKey: string): Promise<number> {
   const existing = await db
@@ -91,7 +94,7 @@ export async function deleteSet(setId: number) {
   revalidatePath('/history');
 }
 
-export async function setSleptOk(date: string, dayKey: DayKey, slept: boolean | null) {
+export async function setSleptOk(date: string, dayKey: DayKey | 'custom', slept: boolean | null) {
   const workoutId = await ensureWorkout(date, dayKey);
   await db
     .update(workouts)
@@ -337,6 +340,136 @@ export async function deleteReminder(id: number) {
 export async function toggleReminder(id: number, enabled: boolean) {
   await db.update(reminders).set({ enabled: enabled ? 1 : 0 }).where(eq(reminders.id, id));
   revalidatePath('/reminders');
+}
+
+// ── Exercise stats (last session + PRs), fetched on demand by cards ──────────
+
+export async function fetchExerciseStats(exerciseKey: string, beforeDate: string): Promise<{
+  lastSession: { date: string; sets: WorkoutSet[] } | null;
+  bestSet: { weight: number | null; reps: number } | null;
+  bestVolume: number | null;
+}> {
+  const {
+    getLastSessionForExercise,
+    getAllTimeBestForExercise,
+    getBestVolumeForExercise,
+  } = await import('@/db/queries');
+  const [lastSession, bestSet, bestVolume] = await Promise.all([
+    getLastSessionForExercise(exerciseKey, beforeDate),
+    getAllTimeBestForExercise(exerciseKey, beforeDate),
+    getBestVolumeForExercise(exerciseKey, beforeDate),
+  ]);
+  return { lastSession, bestSet, bestVolume };
+}
+
+// ── Preset templates ─────────────────────────────────────────────────────────
+
+export async function saveTemplate(input: {
+  id?: number;
+  name: string;
+  exercises: Exercise[];
+}): Promise<number> {
+  const json = JSON.stringify(input.exercises);
+  if (input.id) {
+    await db
+      .update(workoutTemplates)
+      .set({ name: input.name, exercises: json, updatedAt: Date.now() })
+      .where(eq(workoutTemplates.id, input.id));
+    revalidatePath('/templates');
+    revalidatePath('/');
+    return input.id;
+  }
+  const inserted = await db
+    .insert(workoutTemplates)
+    .values({ name: input.name, exercises: json })
+    .returning({ id: workoutTemplates.id });
+  revalidatePath('/templates');
+  revalidatePath('/');
+  return inserted[0].id;
+}
+
+export async function deleteTemplate(id: number) {
+  await db.delete(workoutTemplates).where(eq(workoutTemplates.id, id));
+  revalidatePath('/templates');
+  revalidatePath('/');
+}
+
+// ── Day plans (a preset loaded onto a date) ──────────────────────────────────
+
+async function upsertDayPlan(input: {
+  date: string;
+  dayKey: string;
+  label: string;
+  exercises: Exercise[];
+  sourceTemplateId: number | null;
+}) {
+  const json = JSON.stringify(input.exercises);
+  const existing = await db
+    .select({ date: dayPlan.date })
+    .from(dayPlan)
+    .where(eq(dayPlan.date, input.date))
+    .limit(1);
+  if (existing[0]) {
+    await db
+      .update(dayPlan)
+      .set({
+        dayKey: input.dayKey,
+        label: input.label,
+        exercises: json,
+        sourceTemplateId: input.sourceTemplateId,
+        updatedAt: Date.now(),
+      })
+      .where(eq(dayPlan.date, input.date));
+  } else {
+    await db.insert(dayPlan).values({
+      date: input.date,
+      dayKey: input.dayKey,
+      label: input.label,
+      exercises: json,
+      sourceTemplateId: input.sourceTemplateId,
+    });
+  }
+  revalidatePath('/');
+}
+
+export async function loadPreset(date: string, templateId: number) {
+  const rows = await db
+    .select()
+    .from(workoutTemplates)
+    .where(eq(workoutTemplates.id, templateId))
+    .limit(1);
+  const t = rows[0];
+  if (!t) return;
+  let exercises: Exercise[] = [];
+  try {
+    exercises = JSON.parse(t.exercises) as Exercise[];
+  } catch {}
+  await upsertDayPlan({
+    date,
+    dayKey: 'custom',
+    label: t.name,
+    exercises,
+    sourceTemplateId: t.id,
+  });
+}
+
+/** Replace the exercise list of the current day plan (day-only edit). */
+export async function setDayPlanExercises(date: string, exercises: Exercise[]) {
+  const existing = await db.select().from(dayPlan).where(eq(dayPlan.date, date)).limit(1);
+  const r = existing[0];
+  if (!r) return;
+  await upsertDayPlan({
+    date,
+    dayKey: r.dayKey,
+    label: r.label,
+    exercises,
+    sourceTemplateId: r.sourceTemplateId,
+  });
+}
+
+export async function clearDayPlan(date: string) {
+  await db.delete(dayPlan).where(eq(dayPlan.date, date));
+  revalidatePath('/');
 }
 
 export async function saveGuide(content: string) {

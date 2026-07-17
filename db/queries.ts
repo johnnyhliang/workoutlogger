@@ -20,9 +20,11 @@ import {
   customExercises,
   mobilityConfig,
   mealsConfig,
+  workoutTemplates,
+  dayPlan,
 } from './schema';
 import { and, desc, eq, lt, sql, inArray } from 'drizzle-orm';
-import type { DayKey } from '@/lib/program';
+import type { DayKey, Exercise } from '@/lib/program';
 
 export async function getLastFridayType(): Promise<DayKey | null> {
   const rows = await db
@@ -49,6 +51,34 @@ export async function getSetsForWorkout(workoutId: number) {
     .select()
     .from(sets)
     .where(eq(sets.workoutId, workoutId))
+    .orderBy(sets.exerciseKey, sets.setNumber, sets.id);
+}
+
+/** All workout rows logged on a given date (a date can hold e.g. a program
+ *  workout plus a custom one). */
+export async function getWorkoutsForDate(date: string) {
+  return db.select().from(workouts).where(eq(workouts.date, date)).orderBy(desc(workouts.id));
+}
+
+/** Every set logged on a date, across all of that date's workout rows, so
+ *  nothing is hidden when editing a past day. */
+export async function getAllSetsForDate(date: string) {
+  return db
+    .select({
+      id: sets.id,
+      workoutId: sets.workoutId,
+      exerciseKey: sets.exerciseKey,
+      setNumber: sets.setNumber,
+      weight: sets.weight,
+      reps: sets.reps,
+      rpe: sets.rpe,
+      isSwap: sets.isSwap,
+      isWarmup: sets.isWarmup,
+      createdAt: sets.createdAt,
+    })
+    .from(sets)
+    .innerJoin(workouts, eq(sets.workoutId, workouts.id))
+    .where(eq(workouts.date, date))
     .orderBy(sets.exerciseKey, sets.setNumber, sets.id);
 }
 
@@ -196,6 +226,35 @@ export async function getActivityStreak(): Promise<number> {
   return streak;
 }
 
+/** Best single-session total volume (Σ weight×reps over working sets) before a
+ *  date. Returns null if never done. */
+export async function getBestVolumeForExercise(exerciseKey: string, beforeDate: string): Promise<number | null> {
+  const rows = await db
+    .select({
+      workoutId: sets.workoutId,
+      vol: sql<number>`COALESCE(SUM(${sets.weight} * ${sets.reps}), 0)`,
+    })
+    .from(sets)
+    .innerJoin(workouts, eq(sets.workoutId, workouts.id))
+    .where(and(eq(sets.exerciseKey, exerciseKey), eq(sets.isWarmup, 0), lt(workouts.date, beforeDate)))
+    .groupBy(sets.workoutId);
+  if (!rows.length) return null;
+  const best = Math.max(...rows.map((r) => r.vol ?? 0));
+  return best > 0 ? best : null;
+}
+
+/** Distinct exercise keys ever logged, most-recently-used first. Used to offer
+ *  quick re-add of off-program exercises. */
+export async function getRecentExerciseKeys(limit = 80): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ key: sets.exerciseKey })
+    .from(sets)
+    .innerJoin(workouts, eq(sets.workoutId, workouts.id))
+    .orderBy(desc(sql`${workouts.date}`))
+    .limit(limit);
+  return rows.map((r) => r.key);
+}
+
 export async function getAllTimeBestForExercise(exerciseKey: string, beforeDate: string): Promise<{ weight: number | null; reps: number } | null> {
   const rows = await db
     .select({ weight: sets.weight, reps: sets.reps })
@@ -206,6 +265,62 @@ export async function getAllTimeBestForExercise(exerciseKey: string, beforeDate:
     .limit(1);
   if (!rows[0]) return null;
   return { weight: rows[0].weight, reps: rows[0].reps };
+}
+
+// ── Preset templates & day plans ────────────────────────────────────────────
+
+export type TemplateSummary = {
+  id: number;
+  name: string;
+  exercises: Exercise[];
+  updatedAt: number;
+};
+
+function parseExercises(json: string): Exercise[] {
+  try {
+    const arr = JSON.parse(json);
+    return Array.isArray(arr) ? (arr as Exercise[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getWorkoutTemplates(): Promise<TemplateSummary[]> {
+  const rows = await db.select().from(workoutTemplates).orderBy(workoutTemplates.name);
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    exercises: parseExercises(r.exercises),
+    updatedAt: r.updatedAt,
+  }));
+}
+
+export async function getWorkoutTemplate(id: number): Promise<TemplateSummary | null> {
+  const rows = await db.select().from(workoutTemplates).where(eq(workoutTemplates.id, id)).limit(1);
+  const r = rows[0];
+  if (!r) return null;
+  return { id: r.id, name: r.name, exercises: parseExercises(r.exercises), updatedAt: r.updatedAt };
+}
+
+export type DayPlan = {
+  date: string;
+  dayKey: string;
+  label: string;
+  exercises: Exercise[];
+  sourceTemplateId: number | null;
+};
+
+export async function getDayPlan(date: string): Promise<DayPlan | null> {
+  const rows = await db.select().from(dayPlan).where(eq(dayPlan.date, date)).limit(1);
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    date: r.date,
+    dayKey: r.dayKey,
+    label: r.label,
+    exercises: parseExercises(r.exercises),
+    sourceTemplateId: r.sourceTemplateId,
+  };
 }
 
 export async function getExerciseHistory(exerciseKey: string, limit = 20) {

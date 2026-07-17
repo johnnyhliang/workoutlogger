@@ -2,15 +2,27 @@ import { db } from '@/db/client';
 import { workouts, sets, bodyLog, meals, vertLog, pickupLog, dayNotes } from '@/db/schema';
 import { desc, eq, gte, sql, inArray } from 'drizzle-orm';
 import { HistoryDashboard } from '../components/HistoryDashboard';
-import { getExerciseHistory } from '@/db/queries';
+import {
+  getExerciseHistory,
+  getRecentExerciseKeys,
+  getCustomExercises,
+  getAllTimeBestForExercise,
+  getBestVolumeForExercise,
+} from '@/db/queries';
 import { exerciseName, program } from '@/lib/program';
 import { Sparkline } from '../components/Sparkline';
 
 export const dynamic = 'force-dynamic';
 
+const FAR_FUTURE = '9999-12-31';
 const ALL_KEYS = Array.from(
   new Set(Object.values(program.workouts).flatMap((w) => w.exercises.map((e) => e.key))),
 );
+const PROGRAM_KEY_SET = new Set(ALL_KEYS);
+
+function prettifyKey(key: string): string {
+  return key.replace(/^custom_/, '').split('_').map((p) => (p ? p[0].toUpperCase() + p.slice(1) : p)).join(' ');
+}
 
 export default async function HistoryPage({
   searchParams,
@@ -27,7 +39,7 @@ export default async function HistoryPage({
   const d365 = new Date(today); d365.setDate(today.getDate() - 364);
   const d90 = new Date(today); d90.setDate(today.getDate() - 89);
 
-  const [recentWorkouts, recentBody, recentProtein, recentVert, recentPickup, recentNotes, focusHistory] =
+  const [recentWorkouts, recentBody, recentProtein, recentVert, recentPickup, recentNotes, focusHistory, recentKeys, savedCustoms, focusBestSet, focusBestVol] =
     await Promise.all([
       (async () => {
         const ws = await db
@@ -57,7 +69,22 @@ export default async function HistoryPage({
       db.select({ date: dayNotes.date, note: dayNotes.note })
         .from(dayNotes).where(gte(dayNotes.date, iso(d90))).orderBy(dayNotes.date),
       focus ? getExerciseHistory(focus, 20) : Promise.resolve([]),
+      getRecentExerciseKeys(),
+      getCustomExercises(),
+      focus ? getAllTimeBestForExercise(focus, FAR_FUTURE) : Promise.resolve(null),
+      focus ? getBestVolumeForExercise(focus, FAR_FUTURE) : Promise.resolve(null),
     ]);
+
+  // Exercise picker options: program lifts + any off-program / custom exercises
+  // that have history, so you can look up numbers for anything you've done.
+  const savedName = new Map(savedCustoms.map((e) => [e.key, e.name]));
+  const extraOpts = recentKeys
+    .filter((k) => !PROGRAM_KEY_SET.has(k))
+    .map((k) => ({ key: k, name: savedName.get(k) ?? prettifyKey(k) }));
+  const exerciseOptions = [
+    ...ALL_KEYS.map((k) => ({ key: k, name: exerciseName(k) })),
+    ...extraOpts,
+  ];
 
   return (
     <main className="px-4 pt-6 pb-24">
@@ -82,8 +109,8 @@ export default async function HistoryPage({
             className="bg-neutral-900 border border-[var(--color-border)] rounded-lg px-3 py-2 text-sm flex-1"
           >
             <option value="">— pick an exercise —</option>
-            {ALL_KEYS.map((k) => (
-              <option key={k} value={k}>{exerciseName(k)}</option>
+            {exerciseOptions.map((o) => (
+              <option key={o.key} value={o.key}>{o.name}</option>
             ))}
           </select>
           <button className="px-3 py-2 rounded-lg bg-emerald-500 text-black text-sm font-semibold">
@@ -93,7 +120,20 @@ export default async function HistoryPage({
 
         {focus && focusHistory.length > 0 && (
           <div className="rounded-2xl bg-[var(--color-card)] border border-[var(--color-border)] p-4">
-            <h3 className="font-semibold mb-1">{exerciseName(focus)}</h3>
+            <h3 className="font-semibold mb-1">{savedName.get(focus) ?? exerciseName(focus)}</h3>
+            {(focusBestSet || focusBestVol != null) && (
+              <p className="text-xs mb-2">
+                {focusBestSet && (
+                  <span className="text-yellow-400 font-semibold">
+                    PR {focusBestSet.weight ?? 'BW'}×{focusBestSet.reps}
+                  </span>
+                )}
+                {focusBestSet && focusBestVol != null ? <span className="text-[var(--color-muted)]"> · </span> : null}
+                {focusBestVol != null && (
+                  <span className="text-[var(--color-muted)]">best volume {Math.round(focusBestVol).toLocaleString()}</span>
+                )}
+              </p>
+            )}
             <p className="text-xs text-[var(--color-muted)] mb-2">Top set weight per session (oldest → newest)</p>
             <Sparkline
               points={[...focusHistory].reverse().map((h, i) => ({ x: i, y: h.topWeight ?? 0, label: h.date }))}
@@ -112,7 +152,7 @@ export default async function HistoryPage({
           </div>
         )}
         {focus && focusHistory.length === 0 && (
-          <p className="text-sm text-[var(--color-muted)] italic">No data for {exerciseName(focus)} yet.</p>
+          <p className="text-sm text-[var(--color-muted)] italic">No data for {savedName.get(focus) ?? exerciseName(focus)} yet.</p>
         )}
       </section>
     </main>

@@ -140,6 +140,28 @@ export const mealsConfig = sqliteTable('meals_config', {
   updatedAt: integer('updated_at').notNull().default(sql`(unixepoch() * 1000)`),
 });
 
+// Reusable preset workouts: a named, ordered list of exercises the user can
+// load onto any day. `exercises` is a JSON array of the program `Exercise`
+// shape ({ key, name, sets, reps, notes?, swaps? }).
+export const workoutTemplates = sqliteTable('workout_templates', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  exercises: text('exercises').notNull(),
+  createdAt: integer('created_at').notNull().default(sql`(unixepoch() * 1000)`),
+  updatedAt: integer('updated_at').notNull().default(sql`(unixepoch() * 1000)`),
+});
+
+// A preset loaded onto a specific date. A snapshot of the template's exercises
+// at load time, so day-level edits never touch the saved template.
+export const dayPlan = sqliteTable('day_plan', {
+  date: text('date').primaryKey(),
+  dayKey: text('day_key').notNull(), // what sets log under (usually 'custom')
+  label: text('label').notNull(), // heading shown for the day
+  exercises: text('exercises').notNull(), // JSON Exercise[] snapshot
+  sourceTemplateId: integer('source_template_id'),
+  updatedAt: integer('updated_at').notNull().default(sql`(unixepoch() * 1000)`),
+});
+
 export const pushSubscriptions = sqliteTable('push_subscriptions', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   endpoint: text('endpoint').notNull().unique(),
@@ -176,3 +198,5 @@ export type MealsConfig = typeof mealsConfig.$inferSelect;
 export type PushSubscription = typeof pushSubscriptions.$inferSelect;
 export type Reminder = typeof reminders.$inferSelect;
 export type NewReminder = typeof reminders.$inferInsert;
+export type WorkoutTemplate = typeof workoutTemplates.$inferSelect;
+export type DayPlanRow = typeof dayPlan.$inferSelect;

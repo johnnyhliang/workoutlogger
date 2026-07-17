@@ -4,11 +4,16 @@ import { useEffect, useMemo, useState, useTransition } from 'react';
 import type { Exercise, DayKey } from '@/lib/program';
 import { exerciseName } from '@/lib/program';
 import type { WorkoutSet } from '@/db/schema';
-import { logSet, deleteSet } from '@/app/actions';
+import { logSet, deleteSet, fetchExerciseStats } from '@/app/actions';
 import { startRest } from './RestTimer';
 import { useEscapeKey } from '@/lib/hooks';
 
 type LastSession = { date: string; sets: WorkoutSet[] } | null;
+type BestSet = { weight: number | null; reps: number } | null;
+
+function fmtVol(v: number): string {
+  return Math.round(v).toLocaleString();
+}
 
 type SetRow = {
   setNumber: number;
@@ -55,15 +60,24 @@ export function ExerciseCard({
   date,
   dayKey,
   existingSets,
-  lastSession,
-  allTimeBest,
+  lastSession: lastSessionProp,
+  allTimeBest: allTimeBestProp,
+  bestVolume: bestVolumeProp,
+  autoLoadStats,
+  onDismiss,
 }: {
   exercise: Exercise;
   date: string;
   dayKey: DayKey | 'custom';
   existingSets: WorkoutSet[];
   lastSession: LastSession;
-  allTimeBest?: { weight: number | null; reps: number } | null;
+  allTimeBest?: BestSet;
+  bestVolume?: number | null;
+  // For custom exercises the server can't pre-fetch history (the pick is
+  // client-side), so the card loads its own last-session + PRs on mount.
+  autoLoadStats?: boolean;
+  // Remove this exercise from the day. Only offered while nothing is logged.
+  onDismiss?: () => void;
 }) {
   const [activeKey, setActiveKey] = useState<string>(() => {
     if (existingSets[0]?.isSwap) return existingSets[0].exerciseKey;
@@ -72,6 +86,24 @@ export function ExerciseCard({
   const isSwap = activeKey !== exercise.key;
   const [showSwap, setShowSwap] = useState(false);
   const [pending, startTransition] = useTransition();
+
+  const [lastSession, setLastSession] = useState<LastSession>(lastSessionProp);
+  const [allTimeBest, setAllTimeBest] = useState<BestSet>(allTimeBestProp ?? null);
+  const [bestVolume, setBestVolume] = useState<number | null>(bestVolumeProp ?? null);
+
+  // Load history for exercises the server didn't pre-fetch (custom / just-added),
+  // and refetch when the active key changes (e.g. a swap).
+  useEffect(() => {
+    if (!autoLoadStats) return;
+    let cancelled = false;
+    fetchExerciseStats(activeKey, date).then((s) => {
+      if (cancelled) return;
+      setLastSession(s.lastSession);
+      setAllTimeBest(s.bestSet);
+      setBestVolume(s.bestVolume);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [autoLoadStats, activeKey, date]);
 
   const visibleExisting = useMemo(
     () => existingSets.filter((s) => s.exerciseKey === activeKey),
@@ -104,8 +136,47 @@ export function ExerciseCard({
 
   const [rows, setRows] = useState<SetRow[]>(initialRows);
 
-  // Re-sync when active swap or existing sets change
-  useEffect(() => setRows(initialRows), [initialRows]);
+  // Draft persistence: typed-but-unlogged set values survive reload / app
+  // backgrounding, keyed per date + active exercise.
+  const draftKey = `lt_draft_${date}_${activeKey}`;
+
+  // Re-sync when active swap or existing sets change, merging any saved drafts
+  // back into rows that haven't been logged yet.
+  useEffect(() => {
+    let draft: Record<string, { weight?: string; reps?: string; isWarmup?: boolean }> = {};
+    try {
+      draft = JSON.parse(localStorage.getItem(draftKey) ?? '{}');
+    } catch {}
+    setRows(
+      initialRows.map((r) => {
+        const d = draft[r.setNumber];
+        if (r.saved || !d) return r;
+        return {
+          ...r,
+          weight: d.weight ?? r.weight,
+          reps: d.reps ?? r.reps,
+          isWarmup: d.isWarmup ?? r.isWarmup,
+        };
+      }),
+    );
+  }, [initialRows, draftKey]);
+
+  // Write drafts for any unsaved rows with content; clear when nothing pending.
+  useEffect(() => {
+    try {
+      const draft: Record<string, { weight: string; reps: string; isWarmup: boolean }> = {};
+      for (const r of rows) {
+        if (!r.saved && (r.weight !== '' || r.reps !== '')) {
+          draft[r.setNumber] = { weight: r.weight, reps: r.reps, isWarmup: r.isWarmup };
+        }
+      }
+      if (Object.keys(draft).length > 0) {
+        localStorage.setItem(draftKey, JSON.stringify(draft));
+      } else {
+        localStorage.removeItem(draftKey);
+      }
+    } catch {}
+  }, [rows, draftKey]);
 
   // Esc cancels any in-progress edit on this card
   const hasEditing = rows.some((r) => r.editing);
@@ -244,9 +315,28 @@ export function ExerciseCard({
                 {lastSession.sets.map((s) => `${s.weight ?? 'BW'}×${s.reps}`).join(', ')}
               </span>
             </p>
-          ) : (
+          ) : !allTimeBest && bestVolume == null ? (
             <p className="text-xs mt-1 text-[var(--color-muted)] italic">
               First time! Pick a starting weight.
+            </p>
+          ) : null}
+          {(allTimeBest || bestVolume != null) && (
+            <p className="text-xs mt-0.5 text-[var(--color-muted)]">
+              {allTimeBest && (
+                <>
+                  PR{' '}
+                  <span className="font-mono text-[var(--color-fg)]">
+                    {allTimeBest.weight ?? 'BW'}×{allTimeBest.reps}
+                  </span>
+                </>
+              )}
+              {allTimeBest && bestVolume != null ? ' · ' : ''}
+              {bestVolume != null && (
+                <>
+                  best vol{' '}
+                  <span className="font-mono text-[var(--color-fg)]">{fmtVol(bestVolume)}</span>
+                </>
+              )}
             </p>
           )}
           {beatLastWeek === true && (
@@ -265,6 +355,18 @@ export function ExerciseCard({
             </span>
           )}
         </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+        {onDismiss && !rows.some((r) => r.saved) && (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={`Remove ${exercise.name} from today`}
+            title="Not doing this — remove from today"
+            className="w-7 h-7 flex items-center justify-center rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-bad)] hover:border-[var(--color-bad)] text-base leading-none"
+          >
+            −
+          </button>
+        )}
         {exercise.swaps && exercise.swaps.length > 0 && (
           <div className="relative">
             <button
@@ -307,6 +409,7 @@ export function ExerciseCard({
             )}
           </div>
         )}
+        </div>
       </header>
 
       <ol className="flex flex-col gap-2">

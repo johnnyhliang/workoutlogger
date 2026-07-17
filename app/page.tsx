@@ -7,6 +7,7 @@ import { SleepToggle } from './components/SleepToggle';
 import { MobilityChecklist } from './components/MobilityChecklist';
 import { DayOverride } from './components/DayOverride';
 import { PresetBar } from './components/PresetBar';
+import { CopyPreviousDay } from './components/CopyPreviousDay';
 import { PickupQuickToggle } from './components/PickupQuickToggle';
 import { DayNotes } from './components/DayNotes';
 import { program, type DayKey, type Exercise } from '@/lib/program';
@@ -23,6 +24,7 @@ import {
   getAllTimeBestForExercise,
   getBestVolumeForExercise,
   getRecentExerciseKeys,
+  getRecentWorkoutDays,
   getDayPlan,
   getWorkoutTemplates,
 } from '@/db/queries';
@@ -57,7 +59,7 @@ export default async function Today({
     ? (params.override as DayKey)
     : null;
 
-  const [lastFridayType, todayPickups, dayNote, customExercises, mobilityExercises, streak, plan, templates, dateWorkouts, allSets, recentKeys] =
+  const [lastFridayType, todayPickups, dayNote, customExercises, mobilityExercises, streak, plan, templates, dateWorkouts, allSets, recentKeys, recentDays] =
     await Promise.all([
       getLastFridayType(),
       db.select().from(pickupLog).where(eq(pickupLog.date, date)),
@@ -70,8 +72,20 @@ export default async function Today({
       getWorkoutsForDate(date),
       getAllSetsForDate(date),
       getRecentExerciseKeys(),
+      getRecentWorkoutDays(date),
     ]);
   const templateOpts = templates.map((t) => ({ id: t.id, name: t.name }));
+
+  // Label each recent day for the "copy a previous day" picker.
+  const recentDayOpts = recentDays.map((d) => {
+    const keys = d.dayKeys.split(',').filter(Boolean);
+    const programKey = keys.find((k) => (VALID_DAY_KEYS as string[]).includes(k)) as DayKey | undefined;
+    return {
+      date: d.date,
+      setCount: d.setCount,
+      label: programKey ? dayLabel(programKey) : 'Off-program',
+    };
+  });
 
   // Off-program exercise options for quick re-add: saved custom library +
   // recently-used non-program keys, most-recent first, de-duplicated.
@@ -109,6 +123,7 @@ export default async function Today({
           Rest day — pickup or recovery. Load a preset or pick a workout below if you want to lift anyway.
         </p>
         <PresetBar date={date} plan={null} templates={templateOpts} hasProgramDay={false} />
+        <CopyPreviousDay date={date} days={recentDayOpts} hasSetsToday={false} />
         <div className="rounded-2xl bg-[var(--color-card)] border border-[var(--color-border)] p-4 mb-3">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold">Override:</span>
@@ -225,6 +240,8 @@ export default async function Today({
           <DayOverride current={dayKey} />
         </div>
       )}
+
+      <CopyPreviousDay date={date} days={recentDayOpts} hasSetsToday={workingSets.length > 0} />
 
       <WorkoutExercises date={date} dayKey={effectiveDayKey} items={exerciseItems} />
 

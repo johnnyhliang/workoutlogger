@@ -472,6 +472,73 @@ export async function clearDayPlan(date: string) {
   revalidatePath('/');
 }
 
+// ── Copy a whole previous day (sets + reps + weights) onto another date ───────
+
+export async function copyWorkoutFromDate(sourceDate: string, targetDate: string) {
+  if (sourceDate === targetDate) return;
+  const { getWorkoutsForDate, getAllSetsForDate, getDayPlan } = await import('@/db/queries');
+  const [srcWorkouts, srcSets, srcPlan] = await Promise.all([
+    getWorkoutsForDate(sourceDate),
+    getAllSetsForDate(sourceDate),
+    getDayPlan(sourceDate),
+  ]);
+  if (srcSets.length === 0 && !srcPlan) return;
+
+  // If the source day was a preset/off-program plan, bring the plan too so the
+  // exercises render with their proper heading.
+  if (srcPlan) {
+    await upsertDayPlan({
+      date: targetDate,
+      dayKey: srcPlan.dayKey,
+      label: srcPlan.label,
+      exercises: srcPlan.exercises,
+      sourceTemplateId: srcPlan.sourceTemplateId,
+    });
+  }
+
+  const dayKeyByWorkout = new Map(srcWorkouts.map((w) => [w.id, w.dayKey]));
+  const ensured = new Map<string, number>();
+  const ensure = async (dk: string) => {
+    const cached = ensured.get(dk);
+    if (cached != null) return cached;
+    const id = await ensureWorkout(targetDate, dk);
+    ensured.set(dk, id);
+    return id;
+  };
+
+  for (const s of srcSets) {
+    const dk = dayKeyByWorkout.get(s.workoutId) ?? 'custom';
+    const workoutId = await ensure(dk);
+    // Upsert by (workout, exercise, set number) so copying is idempotent and
+    // never duplicates a set that already exists on the target day.
+    const existing = await db
+      .select({ id: sets.id })
+      .from(sets)
+      .where(and(eq(sets.workoutId, workoutId), eq(sets.exerciseKey, s.exerciseKey), eq(sets.setNumber, s.setNumber)))
+      .limit(1);
+    if (existing[0]) {
+      await db
+        .update(sets)
+        .set({ weight: s.weight, reps: s.reps, rpe: s.rpe, isSwap: s.isSwap, isWarmup: s.isWarmup })
+        .where(eq(sets.id, existing[0].id));
+    } else {
+      await db.insert(sets).values({
+        workoutId,
+        exerciseKey: s.exerciseKey,
+        setNumber: s.setNumber,
+        weight: s.weight,
+        reps: s.reps,
+        rpe: s.rpe,
+        isSwap: s.isSwap,
+        isWarmup: s.isWarmup,
+      });
+    }
+  }
+
+  revalidatePath('/');
+  revalidatePath('/history');
+}
+
 export async function saveGuide(content: string) {
   const existing = await db.select({ id: guideContent.id }).from(guideContent).limit(1);
   if (existing[0]) {

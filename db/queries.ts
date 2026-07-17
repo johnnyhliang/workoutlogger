@@ -60,6 +60,31 @@ export async function getWorkoutsForDate(date: string) {
   return db.select().from(workouts).where(eq(workouts.date, date)).orderBy(desc(workouts.id));
 }
 
+/** Recent dates that have at least one working set logged, most-recent first.
+ *  Used to offer "copy a previous day" onto today. */
+export async function getRecentWorkoutDays(
+  excludeDate: string,
+  limit = 20,
+): Promise<{ date: string; setCount: number; dayKeys: string }[]> {
+  const res = await db.run(sql`
+    SELECT w.date AS date,
+           COUNT(CASE WHEN s.is_warmup = 0 THEN s.id END) AS setCount,
+           GROUP_CONCAT(DISTINCT w.day_key) AS dayKeys
+    FROM workouts w
+    LEFT JOIN sets s ON s.workout_id = w.id
+    WHERE w.date != ${excludeDate}
+    GROUP BY w.date
+    HAVING setCount > 0
+    ORDER BY w.date DESC
+    LIMIT ${limit}
+  `);
+  return (res.rows as unknown as { date: string; setCount: number; dayKeys: string }[]).map((r) => ({
+    date: r.date,
+    setCount: Number(r.setCount),
+    dayKeys: r.dayKeys ?? '',
+  }));
+}
+
 /** Every set logged on a date, across all of that date's workout rows, so
  *  nothing is hidden when editing a past day. */
 export async function getAllSetsForDate(date: string) {

@@ -4,16 +4,26 @@ import { db } from '@/db/client';
 import { reminders, pushSubscriptions } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 
-webpush.setVapidDetails(
-  'mailto:noreply@lifttracker.app',
-  process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!,
-  process.env.VAPID_PRIVATE_KEY!,
-);
+// Configured lazily inside the handler, not at module scope. At module scope a
+// missing VAPID key throws while Next collects page data, which fails the whole
+// build — push is optional, so it must never be able to do that.
+function configurePush(): boolean {
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+  const privateKey = process.env.VAPID_PRIVATE_KEY;
+  if (!publicKey || !privateKey) return false;
+  webpush.setVapidDetails('mailto:noreply@lifttracker.app', publicKey, privateKey);
+  return true;
+}
 
 export async function GET(req: NextRequest) {
+  const secret = process.env.CRON_SECRET;
   const auth = req.headers.get('authorization');
-  if (auth !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!secret || auth !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
+  }
+
+  if (!configurePush()) {
+    return NextResponse.json({ error: 'push not configured', sent: 0 }, { status: 503 });
   }
 
   const now = new Date();
